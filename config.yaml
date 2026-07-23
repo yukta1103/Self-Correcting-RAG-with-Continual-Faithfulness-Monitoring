@@ -16,6 +16,10 @@ retrieval:
   dense_weight: 0.6         # used in reciprocal-rank / weighted fusion with BM25
   bm25_weight: 0.4
 
+reranking:
+  candidate_k: 20            # wider net pulled from hybrid retrieval before reranking
+  model_path: models/reranker-v1/final   # set after running scripts/train_reranker.py
+
 generation:
   model_name: Qwen/Qwen2.5-1.5B-Instruct   # fits comfortably on an 8GB GPU with 4-bit loading
   max_new_tokens: 256

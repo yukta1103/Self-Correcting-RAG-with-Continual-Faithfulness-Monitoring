@@ -38,6 +38,8 @@ def log_interaction(
         "answer": answer,
         "faithfulness_score": faithfulness.score if faithfulness else None,
         "is_supported": faithfulness.is_supported if faithfulness else None,
+        "claims": faithfulness.claims if faithfulness else None,
+        "per_claim_scores": faithfulness.per_claim_scores if faithfulness else None,
         "user_flagged": user_flagged,
     }
 

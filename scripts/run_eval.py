@@ -70,7 +70,7 @@ def main():
 
     all_retrieved = []
     all_relevant_ids = []
-    faithfulness_scores = []
+    faithfulness_results = []
 
     for example in eval_examples:
         query = example["query"]
@@ -82,8 +82,12 @@ def main():
 
         if generator and faithfulness_scorer:
             answer = generator.generate(query, retrieved)
-            faithfulness = faithfulness_scorer.score(answer, retrieved)
-            faithfulness_scores.append(faithfulness.score)
+            # LLM-based claim decomposition: split the answer into atomic claims before
+            # scoring, since scoring a whole paragraph against a chunk in one shot mostly
+            # returns "neutral" from the NLI model even for correct answers.
+            claims = generator.decompose_claims(answer)
+            faithfulness = faithfulness_scorer.score(answer, retrieved, claims=claims)
+            faithfulness_results.append(faithfulness)
 
             log_interaction(
                 log_path=config["logging"]["feedback_log_path"],
@@ -102,9 +106,9 @@ def main():
     for k, v in retrieval_metrics.items():
         print(f"  {k}: {v}")
 
-    if faithfulness_scores:
-        avg_faithfulness = sum(faithfulness_scores) / len(faithfulness_scores)
-        unsupported_rate = sum(1 for s in faithfulness_scores if s < config["faithfulness"]["unsupported_threshold"]) / len(faithfulness_scores)
+    if faithfulness_results:
+        avg_faithfulness = sum(r.score for r in faithfulness_results) / len(faithfulness_results)
+        unsupported_rate = sum(1 for r in faithfulness_results if not r.is_supported) / len(faithfulness_results)
         print("\n=== Faithfulness metrics ===")
         print(f"  avg_faithfulness_score: {avg_faithfulness:.3f}")
         print(f"  unsupported_answer_rate: {unsupported_rate:.3f}")

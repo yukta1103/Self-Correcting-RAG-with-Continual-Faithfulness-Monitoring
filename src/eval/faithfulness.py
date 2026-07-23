@@ -1,26 +1,64 @@
 """Faithfulness scoring: is the generated answer actually entailed by the retrieved context?
 
-Phase 1 ships this as a working NLI-based scorer (not just a stub) because the eval harness
-needs *some* faithfulness signal to be meaningful end-to-end — but the interface is the part
-that matters for later phases: `score()` takes (answer, context_chunks) and returns a float,
-so Phase 2 can swap in a fine-tuned or ensembled scorer without touching the eval harness or
-the feedback logger that consume it.
+Scores at the CLAIM level against individual SENTENCES within retrieved chunks, not whole
+chunks. Two separate problems make whole-chunk scoring unreliable:
+
+1. Scoring a whole multi-sentence answer against a chunk mostly returns "neutral" even for
+   fully correct answers, because NLI models are trained on short, single-sentence
+   premise/hypothesis pairs — a paragraph-length paraphrase almost never satisfies strict
+   entailment even when accurate. (Fixed by decomposing the ANSWER into claims — see
+   Generator.decompose_claims.)
+2. Scoring a claim against a whole ~512-word CHUNK silently truncates at the NLI model's
+   512-subword-token limit, which for English text is usually well under 512 words — so the
+   back half of most chunks never reaches the model at all. A claim whose only support sits
+   late in the chunk scores near-zero not because it's unsupported, but because the model
+   never saw that part of the text. (Fixed here by scoring against individual SENTENCES
+   within each chunk instead of the whole chunk — a single sentence is never going to
+   approach the token limit.)
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 
 from src.retrieval.hybrid_retriever import RetrievalResult
 
 
 @dataclass
 class FaithfulnessResult:
-    score: float           # 0.0 (unsupported) to 1.0 (fully entailed)
-    is_supported: bool
-    per_chunk_scores: list[float]
+    score: float                    # mean entailment score across all claims, 0.0-1.0
+    is_supported: bool               # True if the SUPPORTED_CLAIM_FRACTION threshold is met
+    claims: list[str] = field(default_factory=list)
+    per_claim_scores: list[float] = field(default_factory=list)
+
+    # Backwards-compatible alias: earlier code/logging referred to "per_chunk_scores" when
+    # this scored the whole answer against each chunk. Kept so the feedback logger and any
+    # existing analysis code that reads this field don't silently break.
+    @property
+    def per_chunk_scores(self) -> list[float]:
+        return self.per_claim_scores
+
+
+def _split_into_sentences(text: str) -> list[str]:
+    """Split chunk text into sentences to keep each NLI premise well under the model's
+    token limit. Deliberately simple (no NLP library dependency) — good enough for the
+    reasonably clean prose in this corpus; a noisier corpus might need a smarter splitter.
+    """
+    sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+    # Drop tiny fragments (stray bullet markers, empty lines) that aren't real sentences
+    return [s.strip() for s in sentences if len(s.strip()) > 15]
+
+
+def _fallback_sentence_split(answer: str) -> list[str]:
+    return _split_into_sentences(answer)
 
 
 class FaithfulnessScorer:
+    # Fraction of individual claims that must clear the entailment threshold for the
+    # overall answer to be marked "supported." Not 100% — a single borderline claim
+    # shouldn't fail an otherwise well-grounded multi-claim answer.
+    SUPPORTED_CLAIM_FRACTION = 0.8
+
     def __init__(self, nli_model_name: str, unsupported_threshold: float = 0.5):
         # Lazy import so this module is importable without the full model stack loaded
         # (useful for unit-testing the retrieval/eval logic in isolation).
@@ -29,32 +67,65 @@ class FaithfulnessScorer:
         self.threshold = unsupported_threshold
         self.model = CrossEncoder(nli_model_name)
 
-    def score(self, answer: str, retrieved: list[RetrievalResult]) -> FaithfulnessResult:
-        """Score whether `answer` is entailed by any of the retrieved chunks.
+        # Don't hardcode the entailment index — different NLI checkpoints order their
+        # labels differently (we hit this directly: this model uses
+        # {0: contradiction, 1: entailment, 2: neutral}, not the more common
+        # {0: contradiction, 1: neutral, 2: entailment}). Read it from the model instead.
+        id2label = {k: v.lower() for k, v in self.model.model.config.id2label.items()}
+        entailment_ids = [i for i, label in id2label.items() if "entail" in label]
+        if not entailment_ids:
+            raise ValueError(
+                f"Could not find an 'entailment' label in this NLI model's id2label "
+                f"mapping: {id2label}. Check the model card and set the index manually."
+            )
+        self._entailment_idx = entailment_ids[0]
 
-        Uses max-pooling across chunks: if ANY retrieved chunk entails the answer, it's
-        considered supported. This is a simplification — a stronger Phase 2 version should
-        decompose multi-sentence answers into individual claims and score each separately,
-        since a long answer can mix supported and unsupported statements.
+    def _score_claim_against_chunks(self, claim: str, retrieved: list[RetrievalResult]) -> float:
+        """Max-pool a single claim's entailment score across all SENTENCES in all retrieved
+        chunks (not whole chunks — see module docstring for why). If ANY sentence from any
+        retrieved chunk entails the claim, the claim counts as supported.
         """
-        if not retrieved:
-            return FaithfulnessResult(score=0.0, is_supported=False, per_chunk_scores=[])
+        premise_sentences: list[str] = []
+        for r in retrieved:
+            premise_sentences.extend(_split_into_sentences(r.chunk.text))
 
-        pairs = [(r.chunk.text, answer) for r in retrieved]
-        # CrossEncoder NLI models output [contradiction, neutral, entailment] LOGITS by default,
-        # not probabilities — apply_softmax=True is required to get values in [0, 1] that a
-        # 0.5 threshold actually means something against. Without this, scores can be arbitrary
-        # real numbers (e.g. 5.0+), silently making every answer look "supported."
+        if not premise_sentences:
+            return 0.0
+
+        pairs = [(sentence, claim) for sentence in premise_sentences]
         raw_scores = self.model.predict(pairs, apply_softmax=True)
+        entailment_scores = [float(s[self._entailment_idx]) for s in raw_scores]
+        return max(entailment_scores)
 
-        # Entailment probability: index 2, assuming standard NLI label order
-        # [contradiction, neutral, entailment]. Sanity-check this against your specific
-        # model's label mapping (self.model.config.id2label) before trusting it blindly.
-        entailment_scores = [float(s[1]) if hasattr(s, "__len__") else float(s) for s in raw_scores]
+    def score(
+        self,
+        answer: str,
+        retrieved: list[RetrievalResult],
+        claims: list[str] | None = None,
+    ) -> FaithfulnessResult:
+        """Score whether `answer` is entailed by the retrieved chunks, at claim granularity,
+        checking each claim against individual sentences within the chunks.
 
-        best_score = max(entailment_scores)
+        `claims` should normally come from Generator.decompose_claims(answer) — LLM-based
+        decomposition is meaningfully better than the regex fallback used here when no
+        claims list is provided (e.g. in unit tests or when no Generator is available).
+        """
+        if not retrieved or not answer.strip():
+            return FaithfulnessResult(score=0.0, is_supported=False, claims=[], per_claim_scores=[])
+
+        if claims is None:
+            claims = _fallback_sentence_split(answer)
+        if not claims:
+            return FaithfulnessResult(score=0.0, is_supported=False, claims=[], per_claim_scores=[])
+
+        per_claim_scores = [self._score_claim_against_chunks(c, retrieved) for c in claims]
+
+        overall_score = sum(per_claim_scores) / len(per_claim_scores)
+        supported_fraction = sum(1 for s in per_claim_scores if s >= self.threshold) / len(per_claim_scores)
+
         return FaithfulnessResult(
-            score=best_score,
-            is_supported=best_score >= self.threshold,
-            per_chunk_scores=entailment_scores,
+            score=overall_score,
+            is_supported=supported_fraction >= self.SUPPORTED_CLAIM_FRACTION,
+            claims=claims,
+            per_claim_scores=per_claim_scores,
         )

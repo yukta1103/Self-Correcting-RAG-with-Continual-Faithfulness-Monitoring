@@ -9,6 +9,12 @@ data/index/
 # Feedback log (grows over time, personal run data, not source)
 data/eval_sets/feedback_log.jsonl
 
+# Reranker training artifacts (large, regenerable via build_reranker_training_data.py)
+data/training/
+
+# Trained model checkpoints (large binary files, regenerable via train_reranker.py)
+models/
+
 # HF model cache, if it ever gets created inside the project instead of ~/.cache
 .cache/
 
