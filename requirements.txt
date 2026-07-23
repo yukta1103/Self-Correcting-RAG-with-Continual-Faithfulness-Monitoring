@@ -1,0 +1,32 @@
+# Core
+numpy
+pandas
+pyyaml
+
+# Retrieval
+rank-bm25
+sentence-transformers
+faiss-cpu          # swap to faiss-gpu if you build it against your CUDA version
+qdrant-client       # optional: use if you want a persistent vector store instead of FAISS
+
+# Generation / fine-tuning
+torch
+transformers
+peft
+bitsandbytes
+accelerate
+trl                 # for reranker / preference fine-tuning later
+
+# Faithfulness / NLI
+sentence-transformers  # already listed, also used for NLI cross-encoders
+
+# Eval + tracking
+scikit-learn
+wandb
+
+# Dashboard (phase 4)
+streamlit
+plotly
+
+# Dev
+pytest

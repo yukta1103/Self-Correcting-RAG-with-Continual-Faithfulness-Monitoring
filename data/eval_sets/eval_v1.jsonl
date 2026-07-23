@@ -1,0 +1,8 @@
+{"query": "What is long-term memory in LangChain?", "relevant_chunk_ids": ["long-term-memory::chunk0"]}
+{"query": "How do I set up human-in-the-loop approval for an agent?", "relevant_chunk_ids": ["human-in-the-loop::chunk0", "human-in-the-loop::chunk1"]}
+{"query": "What are guardrails and why would I use them?", "relevant_chunk_ids": ["guardrails::chunk0"]}
+{"query": "What tools can an agent use?", "relevant_chunk_ids": ["tools::chunk0"]}
+{"query": "What is the Model Context Protocol (MCP)?", "relevant_chunk_ids": ["mcp::chunk0"]}
+{"query": "What causes a MODEL_RATE_LIMIT error and how do I fix it?", "relevant_chunk_ids": ["MODEL_RATE_LIMIT::chunk0"]}
+{"query": "How does LangChain handle streaming responses?", "relevant_chunk_ids": ["streaming::chunk0"]}
+{"query": "What's the difference between short-term and long-term memory?", "relevant_chunk_ids": ["short-term-memory::chunk0", "long-term-memory::chunk0"]}

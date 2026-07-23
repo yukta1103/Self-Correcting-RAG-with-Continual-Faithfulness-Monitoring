@@ -1,0 +1,17 @@
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Built index (binary, regenerable via build_index.py)
+data/index/
+
+# Feedback log (grows over time, personal run data, not source)
+data/eval_sets/feedback_log.jsonl
+
+# HF model cache, if it ever gets created inside the project instead of ~/.cache
+.cache/
+
+# OS/editor cruft
+.DS_Store
+.vscode/settings.json

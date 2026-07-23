@@ -1,0 +1,37 @@
+# Central configuration. Keeping this out of code so eval runs and pipeline
+# versions are reproducible and diffable (important for the shadow-eval /
+# promotion story in later phases).
+
+corpus:
+  dir: data/corpus
+  chunk_size: 512          # tokens, approx
+  chunk_overlap: 64
+
+embedding:
+  model_name: sentence-transformers/all-MiniLM-L6-v2   # swap for a stronger model once baseline works
+  batch_size: 32
+
+retrieval:
+  top_k: 8
+  dense_weight: 0.6         # used in reciprocal-rank / weighted fusion with BM25
+  bm25_weight: 0.4
+
+generation:
+  model_name: Qwen/Qwen2.5-1.5B-Instruct   # fits comfortably on an 8GB GPU with 4-bit loading
+  max_new_tokens: 256
+  temperature: 0.2
+  load_in_4bit: true
+
+faithfulness:
+  # phase 2: NLI model used to check whether generated claims are entailed by retrieved context
+  nli_model_name: cross-encoder/nli-deberta-v3-base
+  unsupported_threshold: 0.5   # below this entailment score, flag the answer as unsupported
+
+eval:
+  eval_set_path: data/eval_sets/eval_v1.jsonl
+
+logging:
+  feedback_log_path: data/eval_sets/feedback_log.jsonl
+
+index:
+  save_dir: data/index
