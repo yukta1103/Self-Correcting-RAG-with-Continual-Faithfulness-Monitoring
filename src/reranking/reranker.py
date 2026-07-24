@@ -11,12 +11,15 @@ from src.retrieval.hybrid_retriever import RetrievalResult
 
 
 class CrossEncoderReranker:
-    def __init__(self, model_path: str):
+    def __init__(self, model_path: str, device: str = "cpu"):
         # Lazy import, consistent with the rest of the codebase's pattern of keeping
         # modules importable without the full model stack loaded.
         from sentence_transformers.cross_encoder import CrossEncoder
 
-        self.model = CrossEncoder(model_path)
+        # Defaults to CPU: this model is tiny (~90MB, MiniLM-based) and scoring a batch of
+        # ~20 candidates is fast even on CPU. Keeping it off the GPU leaves that memory for
+        # the Generator, which actually needs it.
+        self.model = CrossEncoder(model_path, device=device)
 
     def rerank(
         self, query: str, candidates: list[RetrievalResult], top_k: int | None = None

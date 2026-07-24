@@ -59,13 +59,17 @@ class FaithfulnessScorer:
     # shouldn't fail an otherwise well-grounded multi-claim answer.
     SUPPORTED_CLAIM_FRACTION = 0.8
 
-    def __init__(self, nli_model_name: str, unsupported_threshold: float = 0.5):
+    def __init__(self, nli_model_name: str, unsupported_threshold: float = 0.5, device: str = "cpu"):
         # Lazy import so this module is importable without the full model stack loaded
         # (useful for unit-testing the retrieval/eval logic in isolation).
         from sentence_transformers import CrossEncoder
 
         self.threshold = unsupported_threshold
-        self.model = CrossEncoder(nli_model_name)
+        # Defaults to CPU: this is a ~700MB DeBERTa model, and with the sentence-level
+        # scoring approach we score MANY small (sentence, claim) pairs per query rather
+        # than one large one — that's fine on CPU. Keeping it off GPU leaves that memory
+        # for the Generator, which is the one model here that actually benefits from it.
+        self.model = CrossEncoder(nli_model_name, device=device)
 
         # Don't hardcode the entailment index — different NLI checkpoints order their
         # labels differently (we hit this directly: this model uses

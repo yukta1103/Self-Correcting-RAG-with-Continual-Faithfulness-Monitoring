@@ -12,7 +12,7 @@ embedding:
   batch_size: 32
 
 retrieval:
-  top_k: 8
+  top_k: 4
   dense_weight: 0.6         # used in reciprocal-rank / weighted fusion with BM25
   bm25_weight: 0.4
 

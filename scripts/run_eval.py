@@ -7,6 +7,13 @@ Eval set format (jsonl), one query per line:
     {"query": "...", "relevant_chunk_ids": ["doc1::chunk3", "doc1::chunk4"]}
 
 See data/eval_sets/README.md for how to build this by hand for your chosen corpus.
+
+Reranking: if a trained reranker exists at config["reranking"]["model_path"] (see
+scripts/train_reranker.py), it's used by default as a second retrieval stage — hybrid
+retrieval pulls a wider candidate set (reranking.candidate_k), the reranker re-scores and
+cuts it down to the final top_k. This is "promoted" behavior: scripts/eval_reranker_shadow.py
+is what proved this actually helps before it became the default path here. Use --no-rerank
+to fall back to plain hybrid retrieval (e.g. for comparison, or if no reranker is trained yet).
 """
 from __future__ import annotations
 
@@ -25,6 +32,7 @@ from src.eval.faithfulness import FaithfulnessScorer
 from src.eval.retrieval_metrics import evaluate_retrieval
 from src.feedback.logger import log_interaction
 from src.generation.generator import Generator
+from src.reranking.reranker import CrossEncoderReranker
 from src.retrieval.embeddings import Embedder
 from src.retrieval.hybrid_retriever import HybridRetriever
 
@@ -41,6 +49,14 @@ def main():
     parser.add_argument("--skip-generation", action="store_true",
                          help="Only evaluate retrieval, skip LLM generation + faithfulness "
                               "(useful for quick iteration on chunking/retrieval without GPU).")
+    parser.add_argument("--no-rerank", action="store_true",
+                         help="Disable the fine-tuned reranker even if one is trained, "
+                              "falling back to plain hybrid retrieval.")
+    parser.add_argument("--llm-claims", action="store_true",
+                         help="Use LLM-based claim decomposition for faithfulness scoring "
+                              "(more accurate, but doubles per-query generate() calls, which "
+                              "can OOM on 8GB cards once a reranker + generator + NLI scorer "
+                              "are all loaded together. Default: regex sentence-split fallback.")
     args = parser.parse_args()
 
     with open(args.config) as f:
@@ -53,6 +69,22 @@ def main():
     embedder = Embedder(model_name=config["embedding"]["model_name"])
     retriever = HybridRetriever(embedder)
     retriever.load(config["index"]["save_dir"])
+
+    reranker = None
+    reranker_path = config.get("reranking", {}).get("model_path")
+    if not args.no_rerank and reranker_path and Path(reranker_path).exists():
+        print(f"Loading trained reranker from {reranker_path}...")
+        reranker = CrossEncoderReranker(reranker_path)
+        pipeline_version = "v2-reranked"
+    else:
+        if args.no_rerank:
+            print("Reranker disabled via --no-rerank; using plain hybrid retrieval.")
+        else:
+            print(
+                f"No trained reranker found at {reranker_path!r}; using plain hybrid "
+                f"retrieval. Run scripts/train_reranker.py to enable reranking."
+            )
+        pipeline_version = "v1-baseline"
 
     generator = None
     faithfulness_scorer = None
@@ -68,6 +100,21 @@ def main():
             unsupported_threshold=config["faithfulness"]["unsupported_threshold"],
         )
 
+    top_k = config["retrieval"]["top_k"]
+    candidate_k = config.get("reranking", {}).get("candidate_k", top_k)
+
+    # Belt-and-suspenders: clear any fragmentation left over from loading 4 separate
+    # models before entering the loop, since that's cheap and free memory headroom matters
+    # a lot on an 8GB card.
+    import gc
+    gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
+
     all_retrieved = []
     all_relevant_ids = []
     faithfulness_results = []
@@ -76,16 +123,27 @@ def main():
         query = example["query"]
         relevant_ids = set(example["relevant_chunk_ids"])
 
-        retrieved = retriever.retrieve(query, top_k=config["retrieval"]["top_k"])
+        if reranker is not None:
+            wide_candidates = retriever.retrieve(query, top_k=candidate_k)
+            retrieved = reranker.rerank(query, wide_candidates, top_k=top_k)
+        else:
+            retrieved = retriever.retrieve(query, top_k=top_k)
+
         all_retrieved.append(retrieved)
         all_relevant_ids.append(relevant_ids)
 
         if generator and faithfulness_scorer:
             answer = generator.generate(query, retrieved)
-            # LLM-based claim decomposition: split the answer into atomic claims before
-            # scoring, since scoring a whole paragraph against a chunk in one shot mostly
-            # returns "neutral" from the NLI model even for correct answers.
-            claims = generator.decompose_claims(answer)
+
+            if args.llm_claims:
+                # LLM-based claim decomposition: split the answer into atomic claims before
+                # scoring, since scoring a whole paragraph against a chunk in one shot mostly
+                # returns "neutral" from the NLI model even for correct answers. More
+                # accurate, but doubles generate() calls per query (see --llm-claims help).
+                claims = generator.decompose_claims(answer)
+            else:
+                claims = None  # FaithfulnessScorer falls back to regex sentence-splitting
+
             faithfulness = faithfulness_scorer.score(answer, retrieved, claims=claims)
             faithfulness_results.append(faithfulness)
 
@@ -95,14 +153,14 @@ def main():
                 retrieved=retrieved,
                 answer=answer,
                 faithfulness=faithfulness,
-                pipeline_version="v1",
+                pipeline_version=pipeline_version,
             )
 
     retrieval_metrics = evaluate_retrieval(
-        all_retrieved, all_relevant_ids, k=config["retrieval"]["top_k"]
+        all_retrieved, all_relevant_ids, k=top_k
     )
 
-    print("\n=== Retrieval metrics ===")
+    print(f"\n=== Retrieval metrics (pipeline: {pipeline_version}) ===")
     for k, v in retrieval_metrics.items():
         print(f"  {k}: {v}")
 
