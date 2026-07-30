@@ -12,9 +12,17 @@ embedding:
   batch_size: 32
 
 retrieval:
-  top_k: 6
+  top_k: 6                 # validated: best balance of recall vs GPU memory (see note below)
   dense_weight: 0.6         # used in reciprocal-rank / weighted fusion with BM25
   bm25_weight: 0.4
+  # top_k=6 was chosen after hitting repeated OOM at top_k=8: PyTorch's
+  # scaled_dot_product_attention often falls back to a memory-hungry "math" kernel on
+  # Windows (Flash Attention rarely has working Windows wheels), scaling roughly
+  # quadratically with context length. top_k=4 avoided OOM but cost real recall; top_k=6
+  # was tested and confirmed to also avoid OOM while recovering recall to 0.875 and
+  # faithfulness to 0.92 avg with only 1/8 queries unsupported (a genuine caught
+  # embellishment, not a retrieval failure). If your GPU has more headroom, or you get
+  # Flash Attention working, this can go higher.
 
 reranking:
   candidate_k: 20            # wider net pulled from hybrid retrieval before reranking

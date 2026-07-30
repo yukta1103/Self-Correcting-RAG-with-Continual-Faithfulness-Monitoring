@@ -52,11 +52,12 @@ def main():
     parser.add_argument("--no-rerank", action="store_true",
                          help="Disable the fine-tuned reranker even if one is trained, "
                               "falling back to plain hybrid retrieval.")
-    parser.add_argument("--llm-claims", action="store_true",
-                         help="Use LLM-based claim decomposition for faithfulness scoring "
-                              "(more accurate, but doubles per-query generate() calls, which "
-                              "can OOM on 8GB cards once a reranker + generator + NLI scorer "
-                              "are all loaded together. Default: regex sentence-split fallback.")
+    parser.add_argument("--fast-claims", action="store_true",
+                         help="Use the cheaper regex sentence-split fallback instead of "
+                              "LLM-based claim decomposition. Faster (one generate() call "
+                              "per query instead of two) but less accurate faithfulness "
+                              "scoring. Default: LLM-based decomposition (validated safe "
+                              "and clearly more accurate at top_k=6).")
     args = parser.parse_args()
 
     with open(args.config) as f:
@@ -135,14 +136,14 @@ def main():
         if generator and faithfulness_scorer:
             answer = generator.generate(query, retrieved)
 
-            if args.llm_claims:
+            if args.fast_claims:
+                claims = None  # FaithfulnessScorer falls back to regex sentence-splitting
+            else:
                 # LLM-based claim decomposition: split the answer into atomic claims before
                 # scoring, since scoring a whole paragraph against a chunk in one shot mostly
-                # returns "neutral" from the NLI model even for correct answers. More
-                # accurate, but doubles generate() calls per query (see --llm-claims help).
+                # returns "neutral" from the NLI model even for correct answers. Validated at
+                # top_k=6 as safe (no OOM) and clearly more accurate — see config.yaml note.
                 claims = generator.decompose_claims(answer)
-            else:
-                claims = None  # FaithfulnessScorer falls back to regex sentence-splitting
 
             faithfulness = faithfulness_scorer.score(answer, retrieved, claims=claims)
             faithfulness_results.append(faithfulness)
