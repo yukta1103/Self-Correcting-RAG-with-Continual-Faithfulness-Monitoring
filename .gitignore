@@ -21,3 +21,7 @@ models/
 # OS/editor cruft
 .DS_Store
 .vscode/settings.json
+
+data/promotion_log.jsonl
+data/eval_sets/eval_history.jsonl
+models/reranker-v*/

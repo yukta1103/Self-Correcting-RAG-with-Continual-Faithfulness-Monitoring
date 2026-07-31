@@ -171,6 +171,29 @@ def main():
         print("\n=== Faithfulness metrics ===")
         print(f"  avg_faithfulness_score: {avg_faithfulness:.3f}")
         print(f"  unsupported_answer_rate: {unsupported_rate:.3f}")
+    else:
+        avg_faithfulness = None
+        unsupported_rate = None
+
+    # Log this run's summary metrics to a history file — this is what the drift dashboard
+    # (scripts/dashboard.py) charts across multiple runs over time. Separate from the
+    # per-INTERACTION feedback log: this is per-RUN, so it tracks "how is eval-set
+    # performance trending" rather than individual query outcomes.
+    import time
+    history_path = Path("data/eval_sets/eval_history.jsonl")
+    history_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(history_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps({
+            "timestamp": time.time(),
+            "pipeline_version": pipeline_version,
+            "top_k": top_k,
+            "n_queries": retrieval_metrics["n_queries"],
+            "precision_at_k": retrieval_metrics["precision_at_k"],
+            "recall_at_k": retrieval_metrics["recall_at_k"],
+            "mrr": retrieval_metrics["mrr"],
+            "avg_faithfulness_score": avg_faithfulness,
+            "unsupported_answer_rate": unsupported_rate,
+        }) + "\n")
 
 
 if __name__ == "__main__":
